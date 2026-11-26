@@ -38,6 +38,11 @@ export const ETIQUETAS_ESTADO: Record<EstadoReserva, string> = {
   cancelada: "Cancelada",
 };
 
+/** Solo las citas ni canceladas ni completadas ocupan al trabajador y su bloque horario. */
+export function esEstadoActivo(estado: string): boolean {
+  return estado !== "cancelada" && estado !== "completada";
+}
+
 /** Texto "YYYY-MM-DD" -> Date en medianoche UTC (evita corrimientos por zona horaria). */
 export function parseFechaISO(iso: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());

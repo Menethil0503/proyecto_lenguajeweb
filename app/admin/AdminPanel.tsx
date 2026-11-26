@@ -32,6 +32,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import {
   FaCalendarAlt,
   FaExternalLinkAlt,
+  FaQrcode,
   FaSignOutAlt,
   FaSyncAlt,
   FaTrash,
@@ -40,10 +41,13 @@ import {
 import {
   ESTADOS_RESERVA,
   ETIQUETAS_ESTADO,
+  esEstadoActivo,
   formatoFechaISO,
   type EstadoReserva,
 } from "@/src/lib/reservas";
 import type { ReservaJSON } from "@/src/lib/reservas-json";
+import type { ServicioResumenQR } from "@/src/lib/trabajadores-qr";
+import { QrLiberacionModal, type TrabajadorQrInfo } from "./QrLiberacionModal";
 
 const COLOR_ESTADO: Record<EstadoReserva, string> = {
   pendiente: "yellow",
@@ -54,7 +58,7 @@ const COLOR_ESTADO: Record<EstadoReserva, string> = {
 };
 
 type RangoRapido = "todas" | "hoy" | "manana" | "semana" | "mes";
-type TrabajadorAdmin = { id: string; nombre: string; activo: boolean };
+type TrabajadorAdmin = TrabajadorQrInfo;
 
 const ETIQUETAS_RANGO: Record<RangoRapido, string> = {
   todas: "Todas",
@@ -124,6 +128,12 @@ export function AdminPanel() {
   const [sembrando, setSembrando] = useState(false);
   const [ultimaActualizacion, setUltimaActualizacion] = useState("");
   const [trabajadores, setTrabajadores] = useState<TrabajadorAdmin[]>([]);
+  const [sugerenciaHostLan, setSugerenciaHostLan] = useState<string | null>(null);
+  const [urlTunnelPublica, setUrlTunnelPublica] = useState<string | null>(null);
+  const [modalQr, setModalQr] = useState<{
+    trabajadorId: string;
+    reservaObjetivoId: string | null;
+  } | null>(null);
   const [nuevoTrabajador, setNuevoTrabajador] = useState("");
   const [guardandoTrabajador, setGuardandoTrabajador] = useState(false);
 
@@ -169,15 +179,6 @@ export function AdminPanel() {
     return () => clearTimeout(temporizador);
   }, [cargar, busqueda]);
 
-  // Refresco automático cada 30 segundos para ver las reservas "en vivo".
-  useEffect(() => {
-    const intervalo = setInterval(() => {
-      void cargar();
-    }, 30_000);
-
-    return () => clearInterval(intervalo);
-  }, [cargar]);
-
   const cargarTrabajadores = useCallback(async () => {
     const respuesta = await fetch("/api/admin/trabajadores", { cache: "no-store" });
     if (respuesta.status === 401) {
@@ -185,8 +186,25 @@ export function AdminPanel() {
       return;
     }
     const datos = await respuesta.json();
-    if (respuesta.ok) setTrabajadores(datos.trabajadores ?? []);
+    if (respuesta.ok) {
+      setTrabajadores(datos.trabajadores ?? []);
+      setSugerenciaHostLan(datos.sugerenciaHostLan ?? null);
+      setUrlTunnelPublica(datos.urlTunnelPublica ?? null);
+    }
   }, [router]);
+
+  const refrescarTodo = useCallback(async () => {
+    await Promise.all([cargar(), cargarTrabajadores()]);
+  }, [cargar, cargarTrabajadores]);
+
+  // Refresco automático cada 5 segundos para ver las reservas y escaneos QR "en vivo".
+  useEffect(() => {
+    const intervalo = setInterval(() => {
+      void refrescarTodo();
+    }, 5_000);
+
+    return () => clearInterval(intervalo);
+  }, [refrescarTodo]);
 
   useEffect(() => {
     void cargarTrabajadores();
@@ -228,6 +246,21 @@ export function AdminPanel() {
       return;
     }
     setTrabajadores((previos) => previos.map((item) => item.id === trabajador.id ? datos.trabajador : item));
+  };
+
+  const regenerarQrTrabajador = async (trabajadorId: string) => {
+    const respuesta = await fetch(`/api/admin/trabajadores/${trabajadorId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ regenerarQr: true }),
+    });
+    const datos = await respuesta.json();
+    if (!respuesta.ok) {
+      toast({ title: "No se pudo regenerar el QR", description: datos.error, status: "error", duration: 4000, isClosable: true });
+      return;
+    }
+    setTrabajadores((previos) => previos.map((item) => (item.id === trabajadorId ? datos.trabajador : item)));
+    toast({ title: "QR regenerado", description: "El código anterior dejó de ser válido.", status: "success", duration: 3000, isClosable: true });
   };
 
   /** Aplica un rango de fecha predefinido. */
@@ -320,6 +353,7 @@ export function AdminPanel() {
       }
 
       setReservas((previas) => previas.map((reserva) => (reserva.id === id ? datos.reserva : reserva)));
+      await cargarTrabajadores();
       toast({ title: `Estado: ${ETIQUETAS_ESTADO[estado]}`, status: "success", duration: 2500, isClosable: true });
     } catch {
       toast({ title: "Error de conexión", status: "error", duration: 4000, isClosable: true });
@@ -343,6 +377,7 @@ export function AdminPanel() {
       }
 
       setReservas((previas) => previas.filter((item) => item.id !== reserva.id));
+      await cargarTrabajadores();
       toast({ title: "Reserva eliminada", status: "success", duration: 2500, isClosable: true });
     } catch {
       toast({ title: "Error de conexión", status: "error", duration: 4000, isClosable: true });
@@ -383,8 +418,42 @@ export function AdminPanel() {
   };
 
   if (!montado) {
-    return <div style={{ minHeight: "100vh", background: "#070b18" }} />;
+    return <div style={{ minHeight: "100vh", background: "#070b18" }} suppressHydrationWarning />;
   }
+
+  const trabajadorModal = modalQr
+    ? trabajadores.find((item) => item.id === modalQr.trabajadorId) ?? null
+    : null;
+
+  const reservaObjetivoModal = modalQr?.reservaObjetivoId
+    ? reservas.find((item) => item.id === modalQr.reservaObjetivoId) ?? null
+    : null;
+
+  const servicioObjetivoModal: ServicioResumenQR | null = reservaObjetivoModal
+    ? {
+        id: reservaObjetivoModal.id,
+        codigo: reservaObjetivoModal.codigo,
+        cliente: reservaObjetivoModal.nombre,
+        placa: reservaObjetivoModal.placa,
+        marca: reservaObjetivoModal.marca,
+        modelo: reservaObjetivoModal.modelo,
+        servicio: reservaObjetivoModal.servicio,
+        fecha: reservaObjetivoModal.fecha,
+        hora: reservaObjetivoModal.hora,
+        estado: reservaObjetivoModal.estado,
+        observaciones: reservaObjetivoModal.observaciones,
+        iniciadaEn: reservaObjetivoModal.iniciadaEn,
+        iniciadaPorQr: reservaObjetivoModal.iniciadaPorQr,
+        completadaEn: reservaObjetivoModal.completadaEn,
+        completadaPorQr: reservaObjetivoModal.completadaPorQr,
+      }
+    : trabajadorModal?.servicioActual ?? null;
+
+  const completadoEnVivo = Boolean(
+    modalQr?.reservaObjetivoId &&
+      reservaObjetivoModal?.estado === "completada" &&
+      reservaObjetivoModal.completadaPorQr,
+  );
 
   const hayFiltrosActivos =
     Boolean(busqueda.trim()) || filtroEstado !== "todas" || Boolean(desde) || Boolean(hasta);
@@ -398,17 +467,20 @@ export function AdminPanel() {
               Panel de reservas
             </Heading>
             <Text color="whiteAlpha.600" fontSize="sm">
-              Urban Moto Gleam · {ultimaActualizacion ? `actualizado ${ultimaActualizacion}` : "cargando..."} · se refresca cada 30 s
+              Urban Moto Gleam · {ultimaActualizacion ? `actualizado ${ultimaActualizacion}` : "cargando..."} · se refresca cada 5 s
             </Text>
           </Box>
           <HStack spacing={3} wrap="wrap">
             <Button as="a" href="/" variant="outline" borderRadius="full" leftIcon={<FaExternalLinkAlt />} borderColor="urban.500" color="urban.100" _hover={{ bg: "rgba(0,191,255,0.1)" }}>
               Ver sitio
             </Button>
+            <Button as="a" href="/trabajadores" target="_blank" rel="noopener noreferrer" variant="outline" borderRadius="full" leftIcon={<FaQrcode />} borderColor="urban.500" color="urban.100" _hover={{ bg: "rgba(0,191,255,0.1)" }}>
+              Portal trabajadores
+            </Button>
             <Button onClick={sembrarContenido} isLoading={sembrando} variant="outline" borderRadius="full" borderColor="urban.500" color="urban.100" _hover={{ bg: "rgba(0,191,255,0.1)" }}>
               Sembrar contenido
             </Button>
-            <Button onClick={() => void cargar()} borderRadius="full" leftIcon={<FaSyncAlt />} bg="urban.500" color="urban.950" _hover={{ bg: "urban.400" }}>
+            <Button onClick={() => void refrescarTodo()} borderRadius="full" leftIcon={<FaSyncAlt />} bg="urban.500" color="urban.950" _hover={{ bg: "urban.400" }}>
               Refrescar
             </Button>
             <Button onClick={() => void cerrarSesion()} variant="ghost" borderRadius="full" leftIcon={<FaSignOutAlt />} color="whiteAlpha.700" _hover={{ bg: "rgba(245,101,101,0.15)", color: "red.200" }}>
@@ -458,14 +530,79 @@ export function AdminPanel() {
           ) : (
             <VStack align="stretch" spacing={2}>
               {trabajadores.map((trabajador) => (
-                <Flex key={trabajador.id} justify="space-between" align="center" gap={3}>
-                  <HStack>
-                    <Text>{trabajador.nombre}</Text>
-                    <Badge colorScheme={trabajador.activo ? "green" : "gray"}>{trabajador.activo ? "Activo" : "Inactivo"}</Badge>
+                <Flex
+                  key={trabajador.id}
+                  justify="space-between"
+                  align={{ base: "start", md: "center" }}
+                  direction={{ base: "column", md: "row" }}
+                  gap={3}
+                  p={3}
+                  borderRadius="xl"
+                  bg="rgba(255,255,255,0.02)"
+                  border="1px solid rgba(0,191,255,0.1)"
+                >
+                  <VStack align="start" spacing={0.5}>
+                    <HStack wrap="wrap">
+                      <Text fontWeight="600">{trabajador.nombre}</Text>
+                      <Badge colorScheme={trabajador.activo ? "green" : "gray"}>
+                        {trabajador.activo ? "Activo" : "Inactivo"}
+                      </Badge>
+                      {trabajador.activo && (
+                        <Badge
+                          colorScheme={
+                            trabajador.enProceso ? "purple" : trabajador.ocupado ? "orange" : "cyan"
+                          }
+                          variant="subtle"
+                        >
+                          {trabajador.enProceso
+                            ? "En proceso"
+                            : trabajador.ocupado
+                              ? "Con cita asignada"
+                              : "Disponible"}
+                        </Badge>
+                      )}
+                    </HStack>
+                    {trabajador.servicioActual && (
+                      <Text fontSize="xs" color="whiteAlpha.700">
+                        Actual: {trabajador.servicioActual.codigo} · {trabajador.servicioActual.placa} ·{" "}
+                        {trabajador.servicioActual.servicio} · {formatearFecha(trabajador.servicioActual.fecha)}{" "}
+                        {trabajador.servicioActual.hora}
+                        {trabajador.serviciosActivos > 1
+                          ? ` (+${trabajador.serviciosActivos - 1} más)`
+                          : ""}
+                      </Text>
+                    )}
+                  </VStack>
+                  <HStack spacing={2} wrap="wrap">
+                    <Button
+                      size="xs"
+                      leftIcon={<FaQrcode />}
+                      colorScheme={trabajador.ocupado ? "cyan" : "gray"}
+                      variant={trabajador.ocupado ? "solid" : "outline"}
+                      onClick={() =>
+                        setModalQr({
+                          trabajadorId: trabajador.id,
+                          reservaObjetivoId: trabajador.servicioActual?.id ?? null,
+                        })
+                      }
+                    >
+                      QRs (Inicio / Fin)
+                    </Button>
+                    <Button
+                      as="a"
+                      href={`/trabajadores/${trabajador.id}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      size="xs"
+                      variant="outline"
+                      leftIcon={<FaExternalLinkAlt />}
+                    >
+                      Perfil
+                    </Button>
+                    <Button size="xs" variant="outline" onClick={() => void cambiarDisponibilidadTrabajador(trabajador)}>
+                      {trabajador.activo ? "Desactivar" : "Activar"}
+                    </Button>
                   </HStack>
-                  <Button size="xs" variant="outline" onClick={() => void cambiarDisponibilidadTrabajador(trabajador)}>
-                    {trabajador.activo ? "Desactivar" : "Activar"}
-                  </Button>
                 </Flex>
               ))}
             </VStack>
@@ -694,39 +831,82 @@ export function AdminPanel() {
                             </Td>
                             <Td borderColor="rgba(0,191,255,0.1)">
                               <VStack align="start" spacing={2}>
-                                <Badge colorScheme={COLOR_ESTADO[reserva.estado]} borderRadius="full" px={2}>
-                                  {ETIQUETAS_ESTADO[reserva.estado]}
-                                </Badge>
+                                <HStack spacing={1.5} wrap="wrap">
+                                  <Badge colorScheme={COLOR_ESTADO[reserva.estado]} borderRadius="full" px={2}>
+                                    {ETIQUETAS_ESTADO[reserva.estado]}
+                                  </Badge>
+                                  {reserva.estado === "en_proceso" && reserva.iniciadaPorQr && (
+                                    <Badge colorScheme="purple" variant="outline" borderRadius="full" px={2} fontSize="2xs">
+                                      Inicio QR
+                                    </Badge>
+                                  )}
+                                  {reserva.estado === "completada" && reserva.completadaPorQr && (
+                                    <Badge colorScheme="cyan" variant="outline" borderRadius="full" px={2} fontSize="2xs">
+                                      Vía QR
+                                    </Badge>
+                                  )}
+                                </HStack>
                                 <Select
                                   size="xs"
                                   value={reserva.estado}
-                                  isDisabled={actualizandoId === reserva.id}
+                                  isDisabled={actualizandoId === reserva.id || reserva.estado === "completada"}
                                   onChange={(evento) => void cambiarEstado(reserva.id, evento.target.value as EstadoReserva)}
                                   bg="rgba(10,15,30,0.8)"
                                   borderRadius="md"
                                   borderColor="rgba(120,166,255,0.3)"
                                   _focus={{ borderColor: "urban.500", boxShadow: "none" }}
-                                  w="150px"
+                                  w="160px"
                                 >
-                                  {ESTADOS_RESERVA.map((estado) => (
-                                    <option key={estado} value={estado} style={{ background: "#0f1c37" }}>
-                                      {ETIQUETAS_ESTADO[estado]}
-                                    </option>
-                                  ))}
+                                  {ESTADOS_RESERVA.map((estado) => {
+                                    const bloqueadoManual =
+                                      Boolean(reserva.trabajadorId) &&
+                                      ((estado === "en_proceso" && reserva.estado !== "en_proceso") ||
+                                        (estado === "completada" && reserva.estado !== "completada"));
+                                    return (
+                                      <option
+                                        key={estado}
+                                        value={estado}
+                                        disabled={bloqueadoManual}
+                                        style={{ background: "#0f1c37" }}
+                                      >
+                                        {bloqueadoManual
+                                          ? `${ETIQUETAS_ESTADO[estado]} (vía QR)`
+                                          : ETIQUETAS_ESTADO[estado]}
+                                      </option>
+                                    );
+                                  })}
                                 </Select>
                               </VStack>
                             </Td>
                             <Td borderColor="rgba(0,191,255,0.1)">
-                              <Button
-                                size="xs"
-                                colorScheme="red"
-                                variant="ghost"
-                                leftIcon={<FaTrash />}
-                                isLoading={actualizandoId === reserva.id}
-                                onClick={() => void eliminarReserva(reserva)}
-                              >
-                                Borrar
-                              </Button>
+                              <HStack spacing={1}>
+                                {reserva.trabajadorId && esEstadoActivo(reserva.estado) && (
+                                  <Button
+                                    size="xs"
+                                    colorScheme="cyan"
+                                    variant="outline"
+                                    leftIcon={<FaQrcode />}
+                                    onClick={() =>
+                                      setModalQr({
+                                        trabajadorId: reserva.trabajadorId!,
+                                        reservaObjetivoId: reserva.id,
+                                      })
+                                    }
+                                  >
+                                    QRs
+                                  </Button>
+                                )}
+                                <Button
+                                  size="xs"
+                                  colorScheme="red"
+                                  variant="ghost"
+                                  leftIcon={<FaTrash />}
+                                  isLoading={actualizandoId === reserva.id}
+                                  onClick={() => void eliminarReserva(reserva)}
+                                >
+                                  Borrar
+                                </Button>
+                              </HStack>
                             </Td>
                           </Tr>
                         ))}
@@ -739,6 +919,18 @@ export function AdminPanel() {
           </VStack>
         )}
       </Container>
+
+      <QrLiberacionModal
+        isOpen={Boolean(trabajadorModal)}
+        onClose={() => setModalQr(null)}
+        trabajador={trabajadorModal}
+        servicioObjetivo={completadoEnVivo ? null : servicioObjetivoModal}
+        completadoEnVivo={completadoEnVivo}
+        sugerenciaHostLan={sugerenciaHostLan}
+        urlTunnelPublica={urlTunnelPublica}
+        onRefresh={refrescarTodo}
+        onRegenerarQr={regenerarQrTrabajador}
+      />
     </Box>
   );
 }

@@ -1,9 +1,23 @@
 import { NextResponse } from "next/server";
 import { connectDB } from "@/src/lib/mongodb";
 import { exigirSesion } from "@/src/lib/auth-servidor";
+import { Reserva } from "@/src/lib/models/Reserva";
 import { Trabajador } from "@/src/lib/models/Trabajador";
+import {
+  asegurarTokensQrTrabajador,
+  generarQrToken,
+  obtenerSugerenciaHostLan,
+  obtenerUrlPublicaTunnel,
+  priorizarReservasActivas,
+  serializarServicioResumen,
+  type ReservaParaQR,
+} from "@/src/lib/trabajadores-qr";
 
 export const dynamic = "force-dynamic";
+
+type ReservaActivaConTrabajador = ReservaParaQR & {
+  trabajadorId?: { toString(): string } | null;
+};
 
 export async function GET() {
   const sinSesion = await exigirSesion();
@@ -12,12 +26,46 @@ export async function GET() {
   try {
     await connectDB();
     const trabajadores = await Trabajador.find().sort({ nombre: 1 }).lean();
+    const paresTokens = await Promise.all(
+      trabajadores.map((trabajador) => asegurarTokensQrTrabajador(trabajador)),
+    );
+
+    const reservasActivas = (await Reserva.find({
+      activa: true,
+      estado: { $nin: ["cancelada", "completada"] },
+      trabajadorId: { $exists: true, $ne: null },
+    }).lean()) as unknown as ReservaActivaConTrabajador[];
+
+    const reservasPorTrabajador = new Map<string, ReservaActivaConTrabajador[]>();
+    for (const reserva of reservasActivas) {
+      const clave = reserva.trabajadorId?.toString();
+      if (!clave) continue;
+      const lista = reservasPorTrabajador.get(clave);
+      if (lista) lista.push(reserva);
+      else reservasPorTrabajador.set(clave, [reserva]);
+    }
+
     return NextResponse.json({
-      trabajadores: trabajadores.map((trabajador) => ({
-        id: trabajador._id.toString(),
-        nombre: trabajador.nombre,
-        activo: trabajador.activo,
-      })),
+      trabajadores: trabajadores.map((trabajador, index) => {
+        const id = trabajador._id.toString();
+        const activas = priorizarReservasActivas(reservasPorTrabajador.get(id) ?? []);
+        const actual = activas[0] ?? null;
+
+        return {
+          id,
+          nombre: trabajador.nombre,
+          activo: trabajador.activo,
+          qrToken: paresTokens[index].qrTokenFinalizar,
+          qrTokenIniciar: paresTokens[index].qrTokenIniciar,
+          qrTokenFinalizar: paresTokens[index].qrTokenFinalizar,
+          ocupado: activas.length > 0,
+          enProceso: activas.some((r) => r.estado === "en_proceso"),
+          serviciosActivos: activas.length,
+          servicioActual: actual ? serializarServicioResumen(actual) : null,
+        };
+      }),
+      sugerenciaHostLan: obtenerSugerenciaHostLan(),
+      urlTunnelPublica: obtenerUrlPublicaTunnel(),
     });
   } catch (error) {
     console.error("[api/admin/trabajadores] GET", error);
@@ -43,9 +91,30 @@ export async function POST(request: Request) {
 
   try {
     await connectDB();
-    const trabajador = await Trabajador.create({ nombre, activo: true });
+    const qrTokenIniciar = generarQrToken();
+    const qrTokenFinalizar = generarQrToken();
+    const trabajador = await Trabajador.create({
+      nombre,
+      activo: true,
+      qrToken: qrTokenFinalizar,
+      qrTokenIniciar,
+      qrTokenFinalizar,
+    });
     return NextResponse.json(
-      { trabajador: { id: trabajador.id, nombre: trabajador.nombre, activo: trabajador.activo } },
+      {
+        trabajador: {
+          id: trabajador.id,
+          nombre: trabajador.nombre,
+          activo: trabajador.activo,
+          qrToken: qrTokenFinalizar,
+          qrTokenIniciar,
+          qrTokenFinalizar,
+          ocupado: false,
+          enProceso: false,
+          serviciosActivos: 0,
+          servicioActual: null,
+        },
+      },
       { status: 201 },
     );
   } catch (error) {

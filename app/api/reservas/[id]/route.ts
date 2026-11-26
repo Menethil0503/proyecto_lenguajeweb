@@ -3,7 +3,7 @@ import { Types } from "mongoose";
 import { connectDB } from "@/src/lib/mongodb";
 import { Reserva } from "@/src/lib/models/Reserva";
 import { exigirSesion } from "@/src/lib/auth-servidor";
-import { ESTADOS_RESERVA, type EstadoReserva } from "@/src/lib/reservas";
+import { ESTADOS_RESERVA, esEstadoActivo, type EstadoReserva } from "@/src/lib/reservas";
 import { serializarReserva } from "@/src/lib/reservas-json";
 
 export const dynamic = "force-dynamic";
@@ -39,9 +39,28 @@ export async function PATCH(request: Request, contexto: Contexto) {
   try {
     await connectDB();
 
+    const reservaActual = await Reserva.findById(id).lean();
+    if (!reservaActual) {
+      return NextResponse.json({ error: "La reserva no existe." }, { status: 404 });
+    }
+
+    if (estado === "en_proceso" && reservaActual.trabajadorId && reservaActual.estado !== "en_proceso") {
+      return NextResponse.json(
+        { error: "Para iniciar el servicio el trabajador debe escanear el QR de inicio desde su perfil." },
+        { status: 400 },
+      );
+    }
+
+    if (estado === "completada" && reservaActual.trabajadorId && reservaActual.estado !== "completada") {
+      return NextResponse.json(
+        { error: "Para completar el servicio y liberar al trabajador, el empleado debe escanear el QR de finalización desde su perfil." },
+        { status: 400 },
+      );
+    }
+
     const reserva = await Reserva.findByIdAndUpdate(
       id,
-      { estado: estado as EstadoReserva, activa: estado !== "cancelada" },
+      { estado: estado as EstadoReserva, activa: esEstadoActivo(estado) },
       { new: true, runValidators: true },
     );
 
@@ -51,6 +70,12 @@ export async function PATCH(request: Request, contexto: Contexto) {
 
     return NextResponse.json({ mensaje: "Estado actualizado.", reserva: serializarReserva(reserva) });
   } catch (error) {
+    if ((error as { code?: number }).code === 11000) {
+      return NextResponse.json(
+        { error: "No se puede reactivar la reserva porque ese trabajador ya tiene otra cita en ese horario." },
+        { status: 409 },
+      );
+    }
     console.error("[api/reservas/:id] PATCH", error);
     return NextResponse.json({ error: "No se pudo actualizar la reserva." }, { status: 503 });
   }

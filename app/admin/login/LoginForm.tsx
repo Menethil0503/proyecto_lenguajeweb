@@ -65,7 +65,7 @@ export function LoginForm({ destino }: { destino: string }) {
   };
 
   if (!montado) {
-    return <div style={{ minHeight: "100vh", background: "#070b18" }} />;
+    return <div style={{ minHeight: "100vh", background: "#070b18" }} suppressHydrationWarning />;
   }
 
   return (

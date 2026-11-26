@@ -1,5 +1,5 @@
 import { Schema, model, models, type InferSchemaType, type Model } from "mongoose";
-import { ESTADOS_RESERVA } from "../reservas";
+import { ESTADOS_RESERVA, esEstadoActivo } from "../reservas";
 
 /**
  * `reservas` — colección transaccional principal.
@@ -35,8 +35,12 @@ const reservaSchema = new Schema(
 
     estado: { type: String, enum: ESTADOS_RESERVA, default: "pendiente", index: true },
     // `activa` es un campo técnico que permite el índice único parcial del bloque horario:
-    // solo se bloquea el cupo mientras la reserva no esté cancelada.
+    // solo se bloquea el cupo mientras la reserva no esté cancelada ni completada.
     activa: { type: Boolean, default: true },
+    iniciadaEn: { type: Date, default: null },
+    iniciadaPorQr: { type: Boolean, default: false },
+    completadaEn: { type: Date, default: null },
+    completadaPorQr: { type: Boolean, default: false },
 
     // ── Notificación por WhatsApp ─────────────────────────────
     whatsappEnviado: { type: Boolean, default: false },
@@ -60,7 +64,7 @@ reservaSchema.index({ estado: 1, fecha: 1 });
 reservaSchema.index({ createdAt: -1 });
 
 reservaSchema.pre("save", function syncActiva() {
-  this.activa = this.estado !== "cancelada";
+  this.activa = esEstadoActivo(this.estado);
 });
 
 export type ReservaDoc = InferSchemaType<typeof reservaSchema>;

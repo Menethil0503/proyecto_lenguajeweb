@@ -62,6 +62,10 @@ async function prepararIndiceCupos() {
         name: "cupo_trabajador_activo",
       },
     );
+    await Reserva.updateMany(
+      { estado: { $in: ["cancelada", "completada"] }, activa: true },
+      { $set: { activa: false } },
+    );
   })();
   await indiceCuposPreparado;
 }
@@ -70,11 +74,33 @@ async function buscarTrabajadorDisponible(fecha: Date, hora: string) {
   const trabajadores = await Trabajador.find({ activo: true }).sort({ createdAt: 1 }).lean();
   if (trabajadores.length === 0) return null;
 
-  const reservas = await Reserva.find({ fecha, hora, activa: true }, { trabajadorId: 1 }).lean();
-  const asignados = new Set(reservas.map((reserva) => reserva.trabajadorId?.toString()).filter(Boolean));
-  const reservasSinAsignar = reservas.filter((reserva) => !reserva.trabajadorId).length;
+  const reservasBloque = await Reserva.find(
+    { fecha, hora, activa: true, estado: { $nin: ["cancelada", "completada"] } },
+    { trabajadorId: 1 },
+  ).lean();
+  const asignados = new Set(reservasBloque.map((reserva) => reserva.trabajadorId?.toString()).filter(Boolean));
+  const reservasSinAsignar = reservasBloque.filter((reserva) => !reserva.trabajadorId).length;
   const libres = trabajadores.filter((trabajador) => !asignados.has(trabajador._id.toString()));
-  const trabajador = libres.length > reservasSinAsignar ? libres[reservasSinAsignar] : null;
+
+  if (libres.length <= reservasSinAsignar) return null;
+
+  const reservasDelDia = await Reserva.find(
+    { fecha, activa: true, estado: { $nin: ["cancelada", "completada"] }, trabajadorId: { $exists: true, $ne: null } },
+    { trabajadorId: 1 },
+  ).lean();
+  const cargaPorTrabajador = new Map<string, number>();
+  for (const r of reservasDelDia) {
+    const id = r.trabajadorId?.toString();
+    if (id) cargaPorTrabajador.set(id, (cargaPorTrabajador.get(id) ?? 0) + 1);
+  }
+
+  const candidatos = libres.slice(reservasSinAsignar).sort((a, b) => {
+    const cargaA = cargaPorTrabajador.get(a._id.toString()) ?? 0;
+    const cargaB = cargaPorTrabajador.get(b._id.toString()) ?? 0;
+    return cargaA - cargaB;
+  });
+
+  const trabajador = candidatos[0] ?? null;
 
   return trabajador
     ? { id: trabajador._id, nombre: trabajador.nombre }

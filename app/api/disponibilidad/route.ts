@@ -41,7 +41,7 @@ export async function GET(request: Request) {
       }
 
       const reservasDelMes = (await Reserva.find(
-        { fecha: { $gte: rango.inicio, $lt: rango.fin }, activa: true },
+        { fecha: { $gte: rango.inicio, $lt: rango.fin }, activa: true, estado: { $nin: ["cancelada", "completada"] } },
         { fecha: 1 },
       ).lean()) as unknown as { fecha: Date }[];
 
@@ -73,7 +73,10 @@ export async function GET(request: Request) {
         return NextResponse.json({ error: "El parámetro «fecha» debe tener el formato YYYY-MM-DD." }, { status: 400 });
       }
 
-      const reservasDelDia = (await Reserva.find({ fecha, activa: true }, { hora: 1, trabajadorId: 1 }).lean()) as unknown as {
+      const reservasDelDia = (await Reserva.find(
+        { fecha, activa: true, estado: { $nin: ["cancelada", "completada"] } },
+        { hora: 1, trabajadorId: 1 },
+      ).lean()) as unknown as {
         hora: string;
         trabajadorId?: { toString(): string } | null;
       }[];

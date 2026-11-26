@@ -14,10 +14,15 @@ export type ReservaJSON = {
   servicio: string;
   fecha: string; // YYYY-MM-DD
   hora: string;
+  trabajadorId: string | null;
   trabajador: string;
   observaciones: string;
   estado: EstadoReserva;
   whatsappEnviado: boolean;
+  iniciadaPorQr: boolean;
+  iniciadaEn: string | null;
+  completadaPorQr: boolean;
+  completadaEn: string | null;
   creadaEn: string;
 };
 
@@ -34,10 +39,15 @@ type ReservaOrigen = {
   servicio: string;
   fecha: Date;
   hora: string;
+  trabajadorId?: { toString(): string } | null;
   trabajadorNombre?: string | null;
   observaciones?: string | null;
   estado: string;
   whatsappEnviado?: boolean | null;
+  iniciadaPorQr?: boolean | null;
+  iniciadaEn?: Date | null;
+  completadaPorQr?: boolean | null;
+  completadaEn?: Date | null;
   createdAt?: Date | null;
 };
 
@@ -56,10 +66,15 @@ export function serializarReserva(reserva: ReservaOrigen): ReservaJSON {
     servicio: reserva.servicio,
     fecha: formatoFechaISO(reserva.fecha),
     hora: reserva.hora,
+    trabajadorId: reserva.trabajadorId ? reserva.trabajadorId.toString() : null,
     trabajador: reserva.trabajadorNombre ?? "Sin asignar",
     observaciones: reserva.observaciones ?? "",
     estado: reserva.estado as EstadoReserva,
     whatsappEnviado: Boolean(reserva.whatsappEnviado),
+    iniciadaPorQr: Boolean(reserva.iniciadaPorQr),
+    iniciadaEn: reserva.iniciadaEn ? new Date(reserva.iniciadaEn).toISOString() : null,
+    completadaPorQr: Boolean(reserva.completadaPorQr),
+    completadaEn: reserva.completadaEn ? new Date(reserva.completadaEn).toISOString() : null,
     creadaEn: (reserva.createdAt ?? new Date()).toISOString(),
   };
 }
